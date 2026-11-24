@@ -356,7 +356,7 @@ def main():
     parser.add_argument('--warmup', type=int, default=5, help='Warmup calls per solver (default: 5)')
     parser.add_argument('--repeats', type=int, default=100, help='Timed calls per solver (default: 100)')
     parser.add_argument('--timing-seed', type=int, default=42, help='Seed for shuffled solver order')
-    parser.add_argument('--output-dir', type=Path, default=Path(__file__).resolve().parent / 'midterm_results')
+    parser.add_argument('--output-dir', type=Path, default=Path(__file__).resolve().parent / 'results/run')
     parser.add_argument('--no-show', action='store_true')
     args = parser.parse_args()
     try:

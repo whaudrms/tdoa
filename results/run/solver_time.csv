@@ -1,0 +1,6 @@
+solver,status,ocp,solve_time_ms,solve_time_p25_ms,solve_time_p75_ms,timing_samples,timing_warmup,timing_repeats,timing_seed,timing_status
+linear_least_squares,ok,linear_least_square,0.08534649896319024,0.08142474962369306,0.09382050029671518,100,5,100,42,ok
+gradient_descent,ok,error_least_square,5.108328499773052,5.035034999309573,5.197048500122037,100,5,100,42,ok
+newton_method,ok,error_least_square,0.3360124992468627,0.3290547492724727,0.34896475153800566,100,5,100,42,ok
+gauss_newton,ok,error_least_square,0.29099449966452084,0.28430024849512847,0.2982475007229368,100,5,100,42,ok
+levenberg_marquardt,ok,error_least_square,0.2236219988844823,0.21849900167580927,0.23107299966795836,100,5,100,42,ok
