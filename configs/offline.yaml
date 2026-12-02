@@ -1,0 +1,44 @@
+# 오프라인 분석 설정: tdoa.py, run.py, signal_process/tdoa_signal_processing.py
+# 데이터: real_signal/real_sample_* 의 센서별 CSV
+# 경로는 프로젝트 루트 기준. 명령행 옵션을 주면 이 값보다 우선한다.
+
+data:
+  root: real_signal/real_sample_261030
+  sample_rate_hz: 500000.0  # 2 us
+
+# 센서 폴더 이름: [x, y] 좌표 [m]
+# 파일 위치: <root>/<이름>/<이름>_sample_<번호>.csv
+# 이름은 반드시 따옴표로 감쌀 것 (YAML 은 0_20 을 숫자 20 으로 읽는다)
+sensor_catalog:
+  "0_20": [0.00, 0.20]
+  "0_15": [0.00, 0.15]
+  "20_0": [0.20, 0.00]
+  "0_30": [0.00, 0.30]
+  "20_40": [0.20, 0.40]
+
+# 사용할 센서. 첫 번째가 기준(rx0)이고 나머지는 rx1, rx2, ... 순서.
+# 최소 3개, 중복 불가 (linear_least_squares 는 4개 이상 필요)
+sensors:
+  - {name: "0_20", sample: 1}
+  - {name: "20_0", sample: 1}
+  - {name: "20_40", sample: 1}
+  - {name: "0_30", sample: 1}
+
+# 실제 음원 위치 [x, y] m. 오차 평가용 (run.py 는 필수), 모르면 null.
+# tdoa.py: real_sample 데이터와 signal_example/waveforms_*.csv 에 이 값을 쓴다.
+# 그 외 --csv 입력은 --true-pos 로 지정. 명령행 --true-pos 가 항상 우선.
+true_position: [0.40, 0.20]
+
+signal:
+  low_hz: 30000.0           # 대역통과 하한 [Hz]
+  high_hz: 50000.0          # 대역통과 상한 [Hz]
+  search_range_ms: null     # 상관에 쓸 구간 [시작, 끝] ms, null 이면 전체
+
+localization:
+  # real_sample 데이터의 전파 방식 (one-way | round-trip).
+  # --csv 로 넣은 합성/결합 CSV 는 이 값과 무관하게 기본 one-way.
+  propagation: round-trip
+  sound_speed: 343.0        # [m/s]
+  solver: linear_least_squares
+  ocp: error_least_square   # error_least_square | constrained_least_square
+  lm_lambda: 0.001          # levenberg_marquardt 감쇠

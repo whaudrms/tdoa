@@ -4,46 +4,33 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from ocp.registry import DEFAULT_OCP, OCP_NAMES, solver_options as ocp_solver_options
+from ocp.registry import OCP_NAMES, solver_options as ocp_solver_options
 
-from optimization.unconstrained_solver.linear_least_squares import SOUND_SPEED, estimate_position
-from optimization.unconstrained_solver.gradient_descent import estimate_position as estimate_gradient_descent
-from optimization.unconstrained_solver.newton_method import estimate_position as estimate_newton
-from optimization.unconstrained_solver.gauss_newton import estimate_position as estimate_gauss_newton
-from optimization.unconstrained_solver.levenberg_marquardt import estimate_position as estimate_lm
-from optimization.constrained_solver.sqp import estimate_position as estimate_sqp
-from optimization.constrained_solver.active_set import estimate_position as estimate_active_set
-from optimization.constrained_solver.barrier import estimate_position as estimate_barrier
-from optimization.constrained_solver.penalty import estimate_position as estimate_penalty
-from optimization.constrained_solver.augmented_lagrangian import estimate_position as estimate_augmented_lagrangian
-from optimization.constrained_solver.interior_point import estimate_position as estimate_interior_point
+from optimization.solvers import SOLVERS
 from signal_process.tdoa_signal_processing import (
     plot_processed, print_peak_times, process_measurement, load_measurement,
     load_sensor_samples, CSV_FILES, SAMPLE_RATE_HZ, RX_COLUMNS, SENSOR_COORDINATES,
+    OFFLINE_CONFIG,
 )
 from visualization.tdoa_visualization import visualize_tdoa
 from visualization.waveform_visualization import DATA_DIR, visualize_waveforms
 
 
 # Sensor coordinates [m], in rx0, rx1, rx2, rx3 order. rx0 is the reference.
+# Edit configs/offline.yaml to change sensors, signal band and solver defaults.
 SENSORS = np.asarray(SENSOR_COORDINATES, dtype=float)
-SOLVERS = {'linear_least_squares': estimate_position,
-           'gradient_descent': estimate_gradient_descent,
-           'newton_method': estimate_newton,
-           'gauss_newton': estimate_gauss_newton,
-           'levenberg_marquardt': estimate_lm,
-           'sqp': estimate_sqp,
-           'active_set': estimate_active_set,
-           'barrier': estimate_barrier,
-           'penalty': estimate_penalty,
-           'augmented_lagrangian': estimate_augmented_lagrangian,
-           'interior_point': estimate_interior_point}
-EXAMPLE_TRUE_POS = [0.40,0.20]
+SIGNAL = OFFLINE_CONFIG.signal
+LOCALIZATION = OFFLINE_CONFIG.localization
+SOUND_SPEED = LOCALIZATION.sound_speed
+# Ground truth for the real_sample data (evaluation only): configs/offline.yaml true_position.
+EXAMPLE_TRUE_POS = (None if OFFLINE_CONFIG.true_position is None
+                    else OFFLINE_CONFIG.true_position.tolist())
 
 
 def run_pipeline(csv_path=None, sensors=SENSORS, c=SOUND_SPEED,
-                 low_hz=30_000, high_hz=50_000, search_range_ms=None,
-                 solver='linear_least_squares', lm_lambda=1e-3, round_trip=None, ocp=DEFAULT_OCP):
+                 low_hz=SIGNAL.low_hz, high_hz=SIGNAL.high_hz, search_range_ms=SIGNAL.search_range_ms,
+                 solver=LOCALIZATION.solver, lm_lambda=LOCALIZATION.lm_lambda, round_trip=None,
+                 ocp=LOCALIZATION.ocp):
     """Process measured waveforms without using ground-truth positions or times."""
     if solver not in SOLVERS:
         raise ValueError(f'Unknown solver: {solver}; choose from {tuple(SOLVERS)}')
@@ -55,9 +42,9 @@ def run_pipeline(csv_path=None, sensors=SENSORS, c=SOUND_SPEED,
     if len(raw) != len(sensors):
         raise ValueError('CSV channels must match sensor coordinates')
     processed = process_measurement(time_s, raw, low_hz, high_hz, search_range_ms)
-    # Separate real sensor captures are pulse-echo; combined legacy CSVs are one-way.
+    # Separate real sensor captures follow configs/offline.yaml; combined CSVs are one-way.
     if round_trip is None:
-        round_trip = csv_path is None
+        round_trip = csv_path is None and LOCALIZATION.round_trip
     tdoa = processed['tdoa'] / (2.0 if round_trip else 1.0)
     solver_options = ocp_solver_options(solver, ocp, lm_lambda)
     position, r0 = SOLVERS[solver](sensors, tdoa, c, **solver_options)
@@ -72,17 +59,18 @@ def main():
     parser.add_argument('--csv', type=Path,
                         help='Combined CSV; defaults to the four real sensor sample_1 files')
     parser.add_argument('--propagation', choices=('auto', 'one-way', 'round-trip'),
-                        default='auto', help='auto: real sensor files round-trip; combined CSV one-way')
-    parser.add_argument('--ocp', choices=OCP_NAMES, default=DEFAULT_OCP,
+                        default='auto',
+                        help='auto: real sensor files use configs/offline.yaml; combined CSV one-way')
+    parser.add_argument('--ocp', choices=OCP_NAMES, default=LOCALIZATION.ocp,
                         help='Nonlinear OCP; linear solver always uses linear_least_square')
     parser.add_argument('--solver', choices=tuple(SOLVERS),
-                        default='linear_least_squares', help='Position estimation method')
-    parser.add_argument('--lm-lambda', type=float, default=1e-3,
-                        help='Fixed non-negative damping for levenberg_marquardt (default: 0.001)')
-    parser.add_argument('--low-hz', type=float, default=30_000)
-    parser.add_argument('--high-hz', type=float, default=50_000)
+                        default=LOCALIZATION.solver, help='Position estimation method')
+    parser.add_argument('--lm-lambda', type=float, default=LOCALIZATION.lm_lambda,
+                        help='Fixed non-negative damping for levenberg_marquardt')
+    parser.add_argument('--low-hz', type=float, default=SIGNAL.low_hz)
+    parser.add_argument('--high-hz', type=float, default=SIGNAL.high_hz)
     parser.add_argument('--sound-speed', type=float, default=SOUND_SPEED)
-    parser.add_argument('--search-range-ms', nargs=2, type=float,
+    parser.add_argument('--search-range-ms', nargs=2, type=float, default=SIGNAL.search_range_ms,
                         metavar=('START', 'END'), help='Envelope correlation / peak diagnostic and waveform plot interval [ms]')
     parser.add_argument('--true-pos', nargs=2, type=float, metavar=('X', 'Y'),
                         help='Known position [m], used only for error evaluation')

@@ -1,7 +1,8 @@
+
 /*
   Arduino Due - 4CH Ultrasonic TDOA Acquisition
 
-  HC-SR04 TRIG : D34 (PC2)
+  HC-SR04 TRIG : PA16
   HC-SR04 ECHO : 연결하지 않음
 
   ADC : CH0 ~ CH3
@@ -15,7 +16,7 @@
 
 #include <Arduino.h>
 
-#define PIO_TRIG PIO_PC2
+#define PIO_TRIG PIO_PA16
 
 #define DWT_CTRL   (*((volatile uint32_t*)0xE0001000UL))
 #define DWT_CYCCNT (*((volatile uint32_t*)0xE0001004UL))
@@ -101,13 +102,13 @@ void DWT_Init()
 // TRIG GPIO
 // ========================================
 
-void configure_PIOC()
+void configure_PIOA()
 {
-    pmc_enable_periph_clk(ID_PIOC);
+    pmc_enable_periph_clk(ID_PIOA);
 
-    PIOC->PIO_PER = PIO_TRIG;
-    PIOC->PIO_OER = PIO_TRIG;
-    PIOC->PIO_CODR = PIO_TRIG;
+    PIOA->PIO_PER = PIO_TRIG;
+    PIOA->PIO_OER = PIO_TRIG;
+    PIOA->PIO_CODR = PIO_TRIG;
 }
 
 
@@ -219,7 +220,7 @@ void setup()
 
     DWT_Init();
 
-    configure_PIOC();
+    configure_PIOA();
     configure_adc();
     configure_timer_counter();
 
@@ -256,11 +257,11 @@ void loop()
     configure_pdc();
 
     // 4. 초음파 송신
-    PIOC->PIO_SODR = PIO_TRIG;
+    PIOA->PIO_SODR = PIO_TRIG;
 
     delayMicroseconds(10);
 
-    PIOC->PIO_CODR = PIO_TRIG;
+    PIOA->PIO_CODR = PIO_TRIG;
 
     // 5. TC0 시작
     TC0->TC_CHANNEL[0].TC_CCR =

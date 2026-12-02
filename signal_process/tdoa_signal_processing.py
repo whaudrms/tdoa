@@ -28,17 +28,22 @@ from scipy.signal import (
 # USER SETTINGS
 # ============================================================
 
-from sensor_config import SAMPLE_RATE_HZ, selected_sensor_data
+# 센서 선택, 샘플링 속도, 필터 대역 등은 configs/offline.yaml 에서 바꾼다.
+from configs.loader import load_offline_config
 
-RX_COLUMNS, CSV_FILES, SENSOR_COORDINATES = selected_sensor_data()
+OFFLINE_CONFIG = load_offline_config()
+SAMPLE_RATE_HZ = OFFLINE_CONFIG.sample_rate_hz
+RX_COLUMNS = list(OFFLINE_CONFIG.sensor_names)
+CSV_FILES = list(OFFLINE_CONFIG.sensor_files)
+SENSOR_COORDINATES = OFFLINE_CONFIG.sensors.tolist()
 
 TIME_COLUMN = "time_s"
 
-LOW_HZ = 30_000.0
-HIGH_HZ = 50_000.0
+LOW_HZ = OFFLINE_CONFIG.signal.low_hz
+HIGH_HZ = OFFLINE_CONFIG.signal.high_hz
 FILTER_ORDER = 4
 
-SOUND_SPEED = 343.0  # m/s
+SOUND_SPEED = OFFLINE_CONFIG.localization.sound_speed  # m/s
 
 SHOW_PLOTS = True
 
@@ -584,10 +589,12 @@ def main():
                         help='Separate value CSVs; defaults to each sensor sample_1')
     source.add_argument('--demo', action='store_true')
     parser.add_argument('--propagation', choices=('auto', 'one-way', 'round-trip'),
-                        default='auto', help='auto: sensor files round-trip; demo/combined CSV one-way')
+                        default='auto',
+                        help='auto: sensor files use configs/offline.yaml; demo/combined CSV one-way')
     parser.add_argument('--low-hz', type=float, default=LOW_HZ)
     parser.add_argument('--high-hz', type=float, default=HIGH_HZ)
     parser.add_argument('--search-range-ms', nargs=2, type=float, metavar=('START', 'END'),
+                        default=OFFLINE_CONFIG.signal.search_range_ms,
                         help='Envelope correlation / peak diagnostic and plot interval [ms]')
     parser.add_argument('--save', type=Path)
     parser.add_argument('--no-show', action='store_true')
@@ -623,7 +630,10 @@ def main():
     print(f'{len(raw)} receivers, {raw.shape[1]} samples/channel')
     print_peak_times(time_s, result['peaks'], RX_COLUMNS, result['tdoa'])
     print('Lag [samples]:', result['lag_samples'])
-    round_trip = (not args.demo and args.csv is None) if args.propagation == 'auto' else args.propagation == 'round-trip'
+    if args.propagation == 'auto':
+        round_trip = not args.demo and args.csv is None and OFFLINE_CONFIG.localization.round_trip
+    else:
+        round_trip = args.propagation == 'round-trip'
     localization_tdoa = result['tdoa'] / (2.0 if round_trip else 1.0)
     print('Propagation:', 'round-trip' if round_trip else 'one-way')
     print('Localization TDOA [us]:', localization_tdoa * 1e6)

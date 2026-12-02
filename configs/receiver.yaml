@@ -1,0 +1,44 @@
+# 실시간 수신 설정: receiver/receiver.py, receiver/plot_channels.py
+# 데이터: Arduino Due Native USB -> real_signal/due_capture/<시각>/
+# 경로는 프로젝트 루트 기준. 명령행 옵션을 주면 이 값보다 우선한다.
+
+serial:
+  port: null                # null 이면 Due Native USB 자동 검색. 예: /dev/ttyACM0
+  timeout_s: 1.0
+
+capture:
+  frames: 0                # 저장할 프레임 수, 0 이면 Ctrl+C 까지
+  save: true
+  out_root: real_signal/due_capture   # 이 아래에 <시각> 폴더를 만든다
+
+signal:
+  low_hz: 30000.0           # 대역통과 하한 [Hz]
+  high_hz: 50000.0          # 대역통과 상한 [Hz]
+  search_range_ms: null     # 상관에 쓸 구간 [시작, 끝] ms, null 이면 전체
+  min_snr: 5.0              # 포락선 피크/중앙값. 한 채널이라도 이보다 낮으면 위치 추정 안 함
+
+localization:
+  propagation: one-way    # one-way | round-trip (왕복이면 TDOA 를 2 로 나눔)
+  sound_speed: 343.0        # [m/s]
+  solver: gauss_newton #gauss_newton   # linear_least_squares | gradient_descent 
+  ocp: error_least_square   # error_least_square | constrained_least_square
+  lm_lambda: 0.001          # levenberg_marquardt 감쇠
+
+# 실제 음원(반사체) 위치 [x, y] m. 오차 계산과 --plane 의 초록 별 표시에 쓴다.
+# 모르면 null. 예: [0.20, 0.20]
+true_position: [0.20, 0.15]
+
+# 기준 센서: TDOA 는 이 센서 대비 도착 시간차 (양수면 기준보다 늦게 도착).
+reference: s3
+
+# 센서: 연결 핀과 좌표 [x, y] m.
+# pin 이 실제 배선 기준이다. 수신 시 보드가 보낸 채널 태그와 비교한다.
+# Due ADC 채널: A7=CH0 A6=CH1 A5=CH2 A4=CH3 A3=CH4 A2=CH5 A1=CH6 A0=CH7
+# arduino.c 의 adc_enable_channel 도 같은 채널을 켜야 한다.
+# ADC 가 채널 번호 순서로 변환하므로 s1, s2, ... 의 채널 번호는 오름차순이어야 한다.
+sensors:
+  s1: {pin: A7, xy: [0.0,0.10]}
+  s2: {pin: A6, xy: [0.05,0.0]}
+  s3: {pin: A5, xy: [0.20,0.0]}
+  s4: {pin: A4, xy: [0.30,0.077]}
+

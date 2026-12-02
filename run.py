@@ -14,7 +14,7 @@ import numpy as np
 from ocp.registry import DEFAULT_OCP, OCP_NAMES, get_ocp, solver_options as ocp_solver_options
 
 from optimization.unconstrained_solver.linear_least_squares import initial_position
-from tdoa import SENSORS, SOLVERS, SOUND_SPEED, EXAMPLE_TRUE_POS
+from tdoa import SENSORS, SOLVERS, SOUND_SPEED, EXAMPLE_TRUE_POS, SIGNAL, LOCALIZATION
 from signal_process.tdoa_signal_processing import (
     process_measurement, load_measurement, load_sensor_samples,
     CSV_FILES, SAMPLE_RATE_HZ, RX_COLUMNS,
@@ -132,7 +132,7 @@ def compare_solvers(csv_path, true_pos, *, c=SOUND_SPEED, low_hz=30_000,
         raise ValueError('CSV channels must match sensor coordinates')
     processed = process_measurement(time_s, raw, low_hz, high_hz, search_range_ms)
     if round_trip is None:
-        round_trip = csv_path is None
+        round_trip = csv_path is None and LOCALIZATION.round_trip
     tdoa = processed['tdoa'] / (2.0 if round_trip else 1.0)
     true_r0 = np.linalg.norm(true_pos - SENSORS[0])
     rows = []
@@ -342,17 +342,18 @@ def save_panel_results(figures, rows, true_pos, output_dir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--ocp', choices=OCP_NAMES, default=DEFAULT_OCP)
+    parser.add_argument('--ocp', choices=OCP_NAMES, default=LOCALIZATION.ocp)
     parser.add_argument('--csv', type=Path,
                         help='Combined CSV; defaults to four real sensor sample_1 files')
     parser.add_argument('--propagation', choices=('auto', 'one-way', 'round-trip'),
                         default='auto', help='auto: real sensor files round-trip; combined CSV one-way')
     parser.add_argument('--true-pos', type=float, nargs=2, metavar=('X', 'Y'))
     parser.add_argument('--sound-speed', type=float, default=SOUND_SPEED)
-    parser.add_argument('--low-hz', type=float, default=30_000)
-    parser.add_argument('--high-hz', type=float, default=50_000)
-    parser.add_argument('--search-range-ms', type=float, nargs=2, metavar=('START', 'END'))
-    parser.add_argument('--lm-lambda', type=float, default=1e-3)
+    parser.add_argument('--low-hz', type=float, default=SIGNAL.low_hz)
+    parser.add_argument('--high-hz', type=float, default=SIGNAL.high_hz)
+    parser.add_argument('--search-range-ms', type=float, nargs=2, metavar=('START', 'END'),
+                        default=SIGNAL.search_range_ms)
+    parser.add_argument('--lm-lambda', type=float, default=LOCALIZATION.lm_lambda)
     parser.add_argument('--warmup', type=int, default=5, help='Warmup calls per solver (default: 5)')
     parser.add_argument('--repeats', type=int, default=100, help='Timed calls per solver (default: 100)')
     parser.add_argument('--timing-seed', type=int, default=42, help='Seed for shuffled solver order')
@@ -364,11 +365,14 @@ def main():
             true_pos = np.asarray(args.true_pos)
         elif args.csv is None:
             if EXAMPLE_TRUE_POS is None:
-                raise ValueError('Set EXAMPLE_TRUE_POS or provide --true-pos X Y')
+                raise ValueError('Set true_position in configs/offline.yaml or provide --true-pos X Y')
             true_pos = np.asarray(EXAMPLE_TRUE_POS, dtype=float)
         else:
             true_pos = example_truth(args.csv)
-        round_trip = (args.csv is None) if args.propagation == 'auto' else args.propagation == 'round-trip'
+        if args.propagation == 'auto':
+            round_trip = args.csv is None and LOCALIZATION.round_trip
+        else:
+            round_trip = args.propagation == 'round-trip'
         rows, tdoa = compare_solvers(args.csv, true_pos, c=args.sound_speed,
                                     low_hz=args.low_hz, high_hz=args.high_hz,
                                     search_range_ms=args.search_range_ms, lm_lambda=args.lm_lambda,
