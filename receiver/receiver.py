@@ -485,13 +485,16 @@ def add_processing_args(parser):
                         help='신호처리 전 원본 ADC 값을 별도 창에 표시 (보드가 보낸 모든 채널)')
 
 
-def position_plot(cfg, trail=30, interactive=True):
-    """센서 평면 창: 프레임마다 TDOA 쌍곡선 + 추정 위치 (tdoa.py 의 위치 그림과 같은 방식)."""
+def position_plot(cfg, trail=30, interactive=True, view_points=None):
+    """센서 평면 창: 프레임마다 TDOA 쌍곡선 + 추정 위치 (tdoa.py 의 위치 그림과 같은 방식).
+
+    view_points: 그림 범위에 더 넣을 점들 (실제 위치를 모를 때 추정 위치 범위 등)."""
     from visualization.tdoa_visualization import PositionPlot
     # PositionPlot 은 0번 센서를 기준으로 그리므로 기준 센서를 맨 앞에 둔다.
     labels = [cfg.sensor_labels[k] for k in cfg.order]
     return PositionPlot(cfg.ordered_sensors, labels, cfg.localization.sound_speed,
-                        trail=trail, interactive=interactive, true_position=cfg.true_position)
+                        trail=trail, interactive=interactive, true_position=cfg.true_position,
+                        view_points=view_points)
 
 
 def update_position_plot(plot, cfg, analysis, position, title):

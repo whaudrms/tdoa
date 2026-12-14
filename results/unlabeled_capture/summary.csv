@@ -1,0 +1,6 @@
+folder,solver,tag,ocp,true_x_m,true_y_m,frames,reliable,localized,diverged,median_x_m,median_y_m,jitter_median_mm,median_error_mm,rms_error_mm,max_error_mm,median_position_error_mm,gif
+20261201_211002,linear_least_squares,OLS,,,,2862,2860,2860,148,0.147098,0.053777,11.23,,,,,20261201_211002/20261201_211002_OLS.gif
+20261201_211002,gradient_descent,GD,error_least_square,,,2862,2860,2689,0,0.147430,0.252110,5.70,,,,,20261201_211002/20261201_211002_GD.gif
+20261201_211002,newton_method,NM,error_least_square,,,2862,2860,2860,961,0.074255,-0.068780,3.51,,,,,20261201_211002/20261201_211002_NM.gif
+20261201_211002,gauss_newton,GN,error_least_square,,,2862,2860,2859,178,0.147228,0.255509,5.71,,,,,20261201_211002/20261201_211002_GN.gif
+20261201_211002,levenberg_marquardt,LM,error_least_square,,,2862,2860,2684,2,0.147436,0.252403,5.71,,,,,20261201_211002/20261201_211002_LM.gif

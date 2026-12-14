@@ -104,11 +104,13 @@ class PositionPlot:
     """Sensor plane updated per frame: TDOA hyperbolas, current estimate and recent estimates.
 
     The view is fixed around the sensors so successive frames are comparable.
+    view_points: extra (n, 2) points the fixed view must include, e.g. the range of
+    estimates when the true position is unknown.
     tdoa passed to update() is the localization TDOA (already halved for round-trip).
     """
 
     def __init__(self, sensors, labels, c, trail=30, interactive=True, resolution=300,
-                 true_position=None):
+                 true_position=None, view_points=None):
         import matplotlib.pyplot as plt
         self.plt = plt
         if interactive:
@@ -117,8 +119,12 @@ class PositionPlot:
         self.labels = list(labels)
         self.c = c
         self.true_position = None if true_position is None else np.asarray(true_position, float)
-        points = self.sensors if self.true_position is None else np.vstack(
-            (self.sensors, self.true_position))
+        points = [self.sensors]
+        if self.true_position is not None:
+            points.append(self.true_position.reshape(1, 2))
+        if view_points is not None:
+            points.append(np.asarray(view_points, dtype=float).reshape(-1, 2))
+        points = np.vstack(points)
         lower, upper = points.min(axis=0), points.max(axis=0)
         margin = max(np.max(upper - lower) * 0.5, 0.1)
         self.lower, self.upper = lower - margin, upper + margin
