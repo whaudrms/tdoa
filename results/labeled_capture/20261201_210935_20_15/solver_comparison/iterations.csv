@@ -1,0 +1,5 @@
+solver,ocp,true_x_m,true_y_m,solved,mean_iterations,max_iterations
+linear_least_squares,linear_least_square,0.200,0.150,74,0.0,0
+gradient_descent,error_least_square,0.200,0.150,73,107.24657534246575,3477
+newton_method,error_least_square,0.200,0.150,74,21.405405405405407,24
+gauss_newton,error_least_square,0.200,0.150,74,5.1891891891891895,13

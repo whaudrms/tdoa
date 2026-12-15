@@ -9,8 +9,25 @@ python3 -m signal_process.tdoa_signal_processing
 python3 -m signal_process.tdoa_signal_processing --search-range-ms 2.5 4.2 --save processed.png --no-show
 ```
 
-처리 순서는 평균 제거 → 30–50 kHz 4차 Butterworth 대역통과 → Hilbert 포락선
-→ 평균 제거·표준편차 정규화 → S1 기준 교차상관 → 3점 포물선 보간입니다.
+처리 순서는 평균 제거 → Butterworth 필터(기본 30–50 kHz 4차 zero-phase 대역통과)
+→ Hilbert 포락선 → 평균 제거·표준편차 정규화 → S1 기준 교차상관 → 3점 포물선 보간입니다.
+
+필터는 `configs/*.yaml`의 `signal:` 아래에서 바꿉니다. 키를 생략하면 기본값을 씁니다.
+수신기 계열(`receiver.py`, `replay`, `plot_channels.py`)은 같은 이름의 명령행 옵션
+`--filter-type`, `--filter-order`, `--filter-phase`로도 덮어쓸 수 있습니다.
+
+| 키 | 값 | 설명 |
+| --- | --- | --- |
+| `filter_type` | `bandpass` (기본) / `highpass` | highpass는 `low_hz`를 차단 주파수로 쓰고 `high_hz`는 무시 |
+| `filter_order` | 정수 ≥ 1 (기본 4) | Butterworth 차수. 대역통과는 실제로 2N차 |
+| `filter_phase` | `zero-phase` (기본) / `causal` | zero-phase는 앞뒤로 두 번 걸러 지연이 없고 감쇠가 두 배, causal은 한 번만 걸러 실시간 처리 가능 |
+
+causal은 모든 채널에 같은 군지연을 주므로 TDOA는 그대로이고, 진단용 피크 시각만 늦게 찍힙니다.
+
+```bash
+python3 -m receiver.replay <폴더> --filter-order 2 --filter-phase causal --low-hz 34000 --high-hz 46000
+python3 -m receiver.replay <폴더> --filter-type highpass --filter-order 2 --filter-phase causal --low-hz 34000
+```
 핵심 필터링과 교차상관 함수는 `tdoa_signal_processing.py`를 공통 사용하며
 채널 수에 맞게 동작합니다. 기존 진입점은 4채널 설정을 유지합니다.
 

@@ -12,8 +12,11 @@ capture:
   out_root: real_signal/due_capture   # 이 아래에 <시각> 폴더를 만든다
 
 signal:
-  low_hz: 30000.0           # 대역통과 하한 [Hz]
-  high_hz: 50000.0          # 대역통과 상한 [Hz]
+  low_hz: 30000.0           # 대역통과 하한 [Hz] (highpass 면 차단 주파수)
+  high_hz: 50000.0          # 대역통과 상한 [Hz] (highpass 는 쓰지 않음)
+  filter_type: bandpass     # bandpass | highpass
+  filter_order: 4           # Butterworth 차수 (bandpass 는 실제 2N차)
+  filter_phase: zero-phase  # zero-phase (앞뒤로 두 번, 지연 없음) | causal (한 번, 실시간용)
   search_range_ms: null     # 상관에 쓸 구간 [시작, 끝] ms, null 이면 전체
   min_snr: 5.0              # 포락선 피크/중앙값. 한 채널이라도 이보다 낮으면 위치 추정 안 함
 
@@ -24,9 +27,10 @@ localization:
   ocp: error_least_square   # error_least_square | constrained_least_square
   lm_lambda: 0.001          # levenberg_marquardt 감쇠
 
-# 실제 음원(반사체) 위치 [x, y] m. 오차 계산과 --plane 의 초록 별 표시에 쓴다.
-# 모르면 null. 예: [0.20, 0.20]
-true_position: [0.20, 0.15]
+# 실제 음원(반사체) 위치 [x, y] m. --plane 에 초록 별로 표시한다. 모르면 null.
+#   하나:      [0.20, 0.20]                  -> 초록 별 + 오차 계산
+#   여러 개:   [[0.15, 0.20], [0.15, 0.15]]  -> 초록 별 표시만, 오차 계산 안 함
+true_position: [[0.15, 0.20], [0.15, 0.15], [0.15, 0.25], [0.20, 0.20], [0.10, 0.20]]
 
 # 기준 센서: TDOA 는 이 센서 대비 도착 시간차 (양수면 기준보다 늦게 도착).
 reference: s3

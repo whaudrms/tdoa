@@ -1,0 +1,5 @@
+solver,ocp,true_x_m,true_y_m,solve_time_ms,solve_time_p25_ms,solve_time_p75_ms,timing_samples,timing_warmup,timing_repeats,timing_seed
+linear_least_squares,linear_least_square,0.150,0.200,0.08590650395490229,0.08095925295492634,0.09682575182523578,880,2,20,42
+gradient_descent,error_least_square,0.150,0.200,2.386478998232633,2.2529910020239186,2.5999680074164644,880,2,20,42
+newton_method,error_least_square,0.150,0.200,0.5627980062854476,0.4125537452637218,0.8320945053128526,880,2,20,42
+gauss_newton,error_least_square,0.150,0.200,0.30797899671597406,0.29990524853928946,0.3464144901954569,880,2,20,42

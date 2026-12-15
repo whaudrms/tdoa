@@ -8,7 +8,8 @@
     여러 폴더 x 모든 solver 의 GIF 는 receiver/replay_labeled.py
 
 실제 위치(오차 계산용) 우선순위: --true-pos > 폴더 상위의 labels.csv > 없음.
-configs/receiver.yaml 의 true_position 은 다른 폴더에 잘못 붙을 수 있어 쓰지 않는다.
+labels.csv 에 한 폴더의 행이 여러 개면 목표 위치 여러 개로 보고 초록 별만 그린다 (오차 계산 안 함).
+configs/receiver.yaml 의 true_position 은 다른 폴더에 잘못 붙을 수 있어 쓰지 않는다 (목표 위치 여러 개도).
 --solver 를 주고 --ocp 를 주지 않으면 그 solver 에 맞는 OCP 를 고른다 (solver_ocp).
 --gif 는 receiver 의 --plane 과 같은 센서 평면 그림을 프레임마다 그려 GIF 로 저장한다.
 GIF 시간축은 처리 지연이 없다고 가정한 실시간이다: 보드가 프레임을 만드는 주기
@@ -61,21 +62,32 @@ def solver_ocp(solver):
     return 'constrained_least_square' if solver in CONSTRAINED_SOLVERS else 'error_least_square'
 
 
-def label_position(folder):
-    """폴더 상위의 labels.csv 에서 이 폴더의 실제 위치 [x, y] m. 없으면 None."""
+def label_positions(folder):
+    """폴더 상위의 labels.csv 에서 이 폴더의 위치들, (n, 2) [m]. 없으면 None.
+
+    한 폴더에 행이 여러 개면 목표 위치 여러 개다 (예: 목표 5곳을 옮겨 가며 잰 캡처).
+    """
     labels = Path(folder).parent / 'labels.csv'
     if not labels.exists():
         return None
     with open(labels, encoding='utf-8') as stream:
-        for row in csv.DictReader(stream):
-            if row['folder'] == Path(folder).name:
-                return np.array([float(row['true_x_m']), float(row['true_y_m'])])
-    return None
+        points = [[float(row['true_x_m']), float(row['true_y_m'])]
+                  for row in csv.DictReader(stream) if row['folder'] == Path(folder).name]
+    return np.array(points) if points else None
 
 
 def with_label(cfg, folder):
-    """labels.csv 의 실제 위치로 바꾼다. 라벨이 없으면 None (override 는 None 을 무시하므로 replace)."""
-    return replace(cfg, true_position=label_position(folder))
+    """labels.csv 의 위치로 바꾼다 (receiver.yaml true_position 과 같은 규칙).
+
+    한 개: 실제 위치 -> 오차 계산 + 초록 별. 여러 개: 목표 위치 -> 초록 별만, 오차 계산 안 함.
+    라벨이 없으면 둘 다 None: yaml 의 값은 이 폴더와 무관할 수 있어 지운다
+    (override 는 None 을 무시하므로 replace).
+    """
+    points = label_positions(folder)
+    if points is not None and len(points) > 1:
+        return replace(cfg, true_position=None, target_positions=points)
+    return replace(cfg, true_position=None if points is None else points[0],
+                   target_positions=None)
 
 
 def replay(folder, cfg, gif=None, fps=BOARD_FPS, trail=30, limit=None):
@@ -93,7 +105,7 @@ def replay(folder, cfg, gif=None, fps=BOARD_FPS, trail=30, limit=None):
 
     loc = cfg.localization
     print(f'재생: {folder}  ({len(frames)}프레임, {loc.propagation}, solver={loc.solver}, '
-          f'ocp={loc.ocp}, {cfg.signal.low_hz / 1e3:g}~{cfg.signal.high_hz / 1e3:g} kHz)')
+          f'ocp={loc.ocp}, {cfg.signal.filter_label})')
 
     summary = Summary()
     results = []  # (frame_id, 그림용 분석 결과, position)

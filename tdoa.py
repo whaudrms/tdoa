@@ -41,7 +41,8 @@ def run_pipeline(csv_path=None, sensors=SENSORS, c=SOUND_SPEED,
     expected = RX_COLUMNS.copy()
     if len(raw) != len(sensors):
         raise ValueError('CSV channels must match sensor coordinates')
-    processed = process_measurement(time_s, raw, low_hz, high_hz, search_range_ms)
+    processed = process_measurement(time_s, raw, low_hz, high_hz, search_range_ms,
+                                    **SIGNAL.filter_options)  # configs/offline.yaml signal.filter_*
     # Separate real sensor captures follow configs/offline.yaml; combined CSVs are one-way.
     if round_trip is None:
         round_trip = csv_path is None and LOCALIZATION.round_trip

@@ -130,7 +130,8 @@ def compare_solvers(csv_path, true_pos, *, c=SOUND_SPEED, low_hz=30_000,
         time_s, raw = load_measurement(csv_path)
     if len(raw) != len(SENSORS):
         raise ValueError('CSV channels must match sensor coordinates')
-    processed = process_measurement(time_s, raw, low_hz, high_hz, search_range_ms)
+    processed = process_measurement(time_s, raw, low_hz, high_hz, search_range_ms,
+                                    **SIGNAL.filter_options)  # configs/offline.yaml signal.filter_*
     if round_trip is None:
         round_trip = csv_path is None and LOCALIZATION.round_trip
     tdoa = processed['tdoa'] / (2.0 if round_trip else 1.0)

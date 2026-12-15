@@ -1,4 +1,5 @@
 """Arduino Due 프레임 파서 검증 (하드웨어 없이 펌웨어와 같은 바이트열을 만들어 확인)."""
+import contextlib
 import io
 import tempfile
 import unittest
@@ -125,6 +126,142 @@ class Processing(unittest.TestCase):
         rng = np.random.default_rng(2)
         analysis = analyze_frame(np.round(2048 + rng.normal(0, 2, (4, 5000))))
         self.assertFalse(analysis.reliable)
+
+    def test_every_filter_option_recovers_tdoa(self):
+        arrivals = np.array([3.0e-3, 3.0e-3 + 37e-6, 3.0e-3 - 12e-6, 3.0e-3 + 81e-6])
+        frame = self.burst_frame(arrivals, noise=0)
+        variants = [
+            dict(low_hz=30e3, high_hz=50e3, filter_type='bandpass', filter_order=4,
+                 filter_phase='zero-phase'),
+            dict(low_hz=34e3, high_hz=46e3, filter_type='bandpass', filter_order=2,
+                 filter_phase='causal'),
+            dict(low_hz=34e3, high_hz=50e3, filter_type='highpass', filter_order=2,
+                 filter_phase='causal'),
+        ]
+        for options in variants:
+            with self.subTest(**options):
+                analysis = analyze_frame(frame, **options)
+                np.testing.assert_allclose(analysis.tdoa_s, arrivals[1:] - arrivals[0],
+                                           atol=0.3e-6)
+
+    def test_causal_filter_delays_peaks_not_tdoa(self):
+        arrivals = np.array([3.0e-3, 3.0e-3 + 37e-6, 3.0e-3 - 12e-6, 3.0e-3 + 81e-6])
+        frame = self.burst_frame(arrivals, noise=0)
+        zero = analyze_frame(frame, filter_phase='zero-phase')
+        causal = analyze_frame(frame, filter_phase='causal')
+        self.assertTrue(np.all(causal.peak_times_s > zero.peak_times_s + 20e-6))  # 군지연
+        np.testing.assert_allclose(causal.tdoa_s, zero.tdoa_s, atol=0.3e-6)
+
+    def test_highpass_ignores_high_hz(self):
+        frame = self.burst_frame([3.46e-3] * 4, noise=0)
+        # highpass 는 low_hz 만 쓰므로 high_hz 가 Nyquist 를 넘어도 된다
+        analysis = analyze_frame(frame, 34e3, 1e6, filter_type='highpass')
+        np.testing.assert_allclose(analysis.tdoa_s, 0, atol=0.3e-6)
+        with self.assertRaises(ValueError):
+            analyze_frame(frame, filter_order=0)
+
+
+class FilterConfig(unittest.TestCase):
+    def test_missing_filter_keys_keep_previous_behaviour(self):
+        from configs.loader import RECEIVER_CONFIG, load_receiver_config
+        text = RECEIVER_CONFIG.read_text(encoding='utf-8')
+        kept = '\n'.join(line for line in text.splitlines()
+                         if not line.strip().startswith('filter_'))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'receiver.yaml'
+            path.write_text(kept, encoding='utf-8')
+            signal = load_receiver_config(path).signal
+        self.assertEqual(signal.filter_options, dict(filter_type='bandpass', filter_order=4,
+                                                     filter_phase='zero-phase'))
+
+    def test_rejects_invalid_filter_settings(self):
+        from configs.loader import ConfigError, SignalConfig, check_filter
+        bad = [dict(filter_type='lowpass'), dict(filter_phase='minimum'),
+               dict(filter_order=0), dict(filter_order=2.5), dict(filter_order=True),
+               dict(low_hz=50e3, high_hz=30e3)]
+        for values in bad:
+            with self.subTest(**values):
+                with self.assertRaises(ConfigError):
+                    check_filter(SignalConfig(**{'low_hz': 30e3, 'high_hz': 50e3, **values}))
+        # highpass 는 high_hz 를 쓰지 않으므로 low_hz >= high_hz 여도 된다
+        check_filter(SignalConfig(50e3, 30e3, filter_type='highpass'))
+
+    def test_command_line_overrides_config(self):
+        import argparse
+        from receiver.receiver import add_processing_args, load_config
+        parser = argparse.ArgumentParser()
+        add_processing_args(parser)
+        args = parser.parse_args(['--filter-type', 'highpass', '--filter-order', '2',
+                                  '--filter-phase', 'causal', '--low-hz', '34000'])
+        signal = load_config(args, parser).signal
+        self.assertEqual((signal.filter_type, signal.filter_order, signal.filter_phase,
+                          signal.low_hz), ('highpass', 2, 'causal', 34000.0))
+        self.assertEqual(signal.filter_label, 'highpass 34 kHz 이상, 2차 causal')
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            load_config(parser.parse_args(['--filter-order', '0']), parser)
+
+
+class TargetPositions(unittest.TestCase):
+    """true_position 하나면 오차 계산, 여러 개면 초록 별 표시만."""
+
+    @staticmethod
+    def load(true_position):
+        import re
+        from configs.loader import RECEIVER_CONFIG, load_receiver_config
+        text = re.sub(r'(?m)^true_position:.*$', f'true_position: {true_position}',
+                      RECEIVER_CONFIG.read_text(encoding='utf-8'))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'receiver.yaml'
+            path.write_text(text, encoding='utf-8')
+            return load_receiver_config(path)
+
+    def test_single_position_keeps_error(self):
+        for text in ('[0.15, 0.20]', '[[0.15, 0.20]]'):
+            with self.subTest(text=text):
+                cfg = self.load(text)
+                np.testing.assert_allclose(cfg.true_position, [0.15, 0.20])
+                self.assertIsNone(cfg.target_positions)
+
+    def test_several_positions_are_markers_only(self):
+        from configs.loader import position_error
+        cfg = self.load('[[0.15, 0.20], [0.15, 0.15], [0.10, 0.15]]')
+        self.assertIsNone(cfg.true_position)
+        np.testing.assert_allclose(cfg.target_positions, [[0.15, 0.20], [0.15, 0.15], [0.10, 0.15]])
+        self.assertIsNone(position_error(np.array([0.1, 0.1]), cfg.true_position))
+        self.assertIsNone(self.load('null').target_positions)
+
+    def test_rejects_malformed_positions(self):
+        from configs.loader import ConfigError
+        for text in ('[[0.15, 0.20], [0.15]]', '[[0.15, 0.20], 0.3]', '[0.1, 0.2, 0.3]'):
+            with self.subTest(text=text), self.assertRaises(ConfigError):
+                self.load(text)
+
+    def test_true_pos_option_replaces_targets(self):
+        import argparse
+        from unittest import mock
+        from receiver.receiver import add_processing_args, load_config
+        parser = argparse.ArgumentParser()
+        add_processing_args(parser)
+        cfg = self.load('[[0.15, 0.20], [0.15, 0.15]]')
+        with mock.patch('receiver.receiver.load_receiver_config', return_value=cfg):
+            kept = load_config(parser.parse_args([]), parser)
+            picked = load_config(parser.parse_args(['--true-pos', '0.2', '0.15']), parser)
+        self.assertEqual(len(kept.target_positions), 2)
+        self.assertIsNone(picked.target_positions)
+        np.testing.assert_allclose(picked.true_position, [0.2, 0.15])
+
+    def test_plane_draws_every_target_star(self):
+        import matplotlib
+        matplotlib.use('Agg')
+        from receiver.receiver import position_plot
+        cfg = self.load('[[0.15, 0.20], [0.15, 0.15], [0.15, 0.25], [0.20, 0.15], [0.10, 0.15]]')
+        plot = position_plot(cfg, interactive=False)
+        stars = [c for c in plot.ax.collections if c.get_label().startswith('Targets')]
+        self.assertEqual(len(stars), 1)
+        np.testing.assert_allclose(stars[0].get_offsets(), cfg.target_positions)
+        self.assertTrue(np.all(cfg.target_positions >= plot.lower)
+                        and np.all(cfg.target_positions <= plot.upper))  # 모두 화면 안
+        plot.plt.close(plot.fig)
 
 
 if __name__ == '__main__':

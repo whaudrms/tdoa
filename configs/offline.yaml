@@ -30,8 +30,11 @@ sensors:
 true_position: [0.40, 0.20]
 
 signal:
-  low_hz: 30000.0           # 대역통과 하한 [Hz]
-  high_hz: 50000.0          # 대역통과 상한 [Hz]
+  low_hz: 30000.0           # 대역통과 하한 [Hz] (highpass 면 차단 주파수)
+  high_hz: 50000.0          # 대역통과 상한 [Hz] (highpass 는 쓰지 않음)
+  filter_type: bandpass     # bandpass | highpass
+  filter_order: 4           # Butterworth 차수 (bandpass 는 실제 2N차)
+  filter_phase: zero-phase  # zero-phase (앞뒤로 두 번, 지연 없음) | causal (한 번, 실시간용)
   search_range_ms: null     # 상관에 쓸 구간 [시작, 끝] ms, null 이면 전체
 
 localization:

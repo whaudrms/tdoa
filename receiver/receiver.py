@@ -18,13 +18,14 @@ CSV 에는 보드가 보낸 모든 채널을 핀 이름으로 저장한다: time
 CSV 의 time_s 는 첫 채널 기준 시각이다.
 
 신호처리 (프레임마다, analyze_frame):
-    DC 제거 -> 대역통과(기본 30~50kHz) -> Hilbert 포락선 -> 기준 센서(config reference, 기본 s1) 대비 포락선 교차상관 TDOA
+    DC 제거 -> 필터(기본 30~50kHz 4차 zero-phase 대역통과) -> Hilbert 포락선 -> 기준 센서(config reference, 기본 s1) 대비 포락선 교차상관 TDOA
+    필터 종류/차수/방식은 config 의 signal.filter_type / filter_order / filter_phase 또는 --filter-* 옵션.
     (signal_process.tdoa_signal_processing.process_measurement 재사용)
     여기에 채널 간 샘플 시각 차이(slot * CHANNEL_STEP_S)를 더해 실제 시각 기준으로 보정한다.
     모든 채널의 SNR 이 충분하면 위치까지 추정한다 (왕복이면 TDOA / 2).
     저장 시 프레임별 결과를 tdoa.csv 에 함께 기록한다.
 
-설정: configs/receiver.yaml (포트, 프레임 수, 필터 대역, solver, 전파 방식, 센서 좌표).
+설정: configs/receiver.yaml (포트, 프레임 수, 필터 대역/종류/차수/방식, solver, 전파 방식, 센서 좌표).
 명령행 옵션을 주면 config 값보다 우선한다. 다른 설정 파일은 --config 로 지정.
 """
 
@@ -32,7 +33,7 @@ import argparse
 import struct
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -57,7 +58,8 @@ if str(ROOT) not in sys.path:
 
 from configs.loader import (RECEIVER_CONFIG, PROPAGATIONS, DUE_CHANNEL_PINS,  # noqa: E402
                             ADC_PINS, PIN_CHANNELS, ConfigError, check_solver_sensors, load_receiver_config, override, position_error,
-                            sensor_index)
+                            sensor_index, check_filter, FILTER_TYPES, FILTER_PHASES,
+                            DEFAULT_FILTER_TYPE, DEFAULT_FILTER_ORDER, DEFAULT_FILTER_PHASE)
 
 
 # analyze_frame 의 기본값. 실행 시에는 configs/receiver.yaml 의 signal 값을 쓴다.
@@ -111,7 +113,7 @@ def select_channels(samples, pins, cfg):
 
 @dataclass
 class Analysis:
-    filtered: np.ndarray      # (channel, sample) 대역통과 신호
+    filtered: np.ndarray      # (channel, sample) 필터 통과 신호
     envelope: np.ndarray      # (channel, sample) Hilbert 포락선
     peak_times_s: np.ndarray  # (channel,) 포락선 피크의 실제 시각 (채널 보정 포함)
     tdoa_s: np.ndarray        # (channel - 1,) 기준 채널 대비 도달 시간차 (others 순서), 양수면 늦게 도착
@@ -134,17 +136,22 @@ class Analysis:
 
 
 def analyze_frame(samples, low_hz=LOW_HZ, high_hz=HIGH_HZ, search_range_ms=None,
-                  step_s=CHANNEL_STEP_S, min_snr=MIN_SNR, reference=0, slots=None):
+                  step_s=CHANNEL_STEP_S, min_snr=MIN_SNR, reference=0, slots=None, *,
+                  filter_type=DEFAULT_FILTER_TYPE, filter_order=DEFAULT_FILTER_ORDER,
+                  filter_phase=DEFAULT_FILTER_PHASE):
     """한 프레임 (channel, sample) 을 신호처리해 채널 보정된 TDOA 를 구한다.
 
     TDOA 는 reference 채널 대비이며 나머지 채널 순서로 나온다 (Analysis.others).
     slots: 각 행의 보드 변환 순서 (select_channels), 기본은 0, 1, 2, ...
+    filter_*: SignalConfig.filter_options (기본 bandpass 4차 zero-phase).
     """
     from signal_process.tdoa_signal_processing import process_measurement
 
     channel_count, sample_count = samples.shape
     base_time = np.arange(sample_count) / SAMPLE_RATE_HZ
-    result = process_measurement(base_time, samples, low_hz, high_hz, search_range_ms, reference)
+    result = process_measurement(base_time, samples, low_hz, high_hz, search_range_ms, reference,
+                                 filter_type=filter_type, filter_order=filter_order,
+                                 filter_phase=filter_phase)
     # slot k 채널의 샘플 n 은 실제로 n/fs + k*step 에 측정됐다. 같은 샘플 번호로 맞춘
     # 상관 결과에 이 차이를 더해야 실제 도달 시간차가 된다.
     offsets = step_s * (np.arange(channel_count) if slots is None else np.asarray(slots))
@@ -179,7 +186,8 @@ def process_frame(samples, cfg, step_s=CHANNEL_STEP_S, slots=None):
     signal = cfg.signal
     try:
         analysis = analyze_frame(samples, signal.low_hz, signal.high_hz, signal.search_range_ms,
-                                 step_s, signal.min_snr, cfg.reference, slots)
+                                 step_s, signal.min_snr, cfg.reference, slots,
+                                 **signal.filter_options)
     except ValueError as exc:
         print(f'  신호처리 실패: {exc}')
         return None, None
@@ -323,7 +331,7 @@ def channel_labels(cfg):
 class ChannelPlot:
     """채널마다 subplot 하나씩, 각 채널의 실제 샘플 시각으로 그린다.
 
-    analysis 를 넘기면 대역통과 신호 + 포락선 + 피크 시각을, 없으면 원본 ADC 값을 그린다.
+    analysis 를 넘기면 필터 통과 신호 + 포락선 + 피크 시각을, 없으면 원본 ADC 값을 그린다.
     """
 
     def __init__(self, channel_count, interactive=True, labels=None, window_title=None):
@@ -469,8 +477,13 @@ def add_processing_args(parser):
     from optimization.solvers import SOLVERS
     parser.add_argument('--config', type=Path, default=RECEIVER_CONFIG,
                         help=f'설정 파일 (기본: {RECEIVER_CONFIG.relative_to(ROOT)})')
-    parser.add_argument('--low-hz', type=float, help='대역통과 하한 [Hz]')
-    parser.add_argument('--high-hz', type=float, help='대역통과 상한 [Hz]')
+    parser.add_argument('--low-hz', type=float, help='대역통과 하한, highpass 면 차단 주파수 [Hz]')
+    parser.add_argument('--high-hz', type=float, help='대역통과 상한 [Hz] (highpass 는 쓰지 않음)')
+    parser.add_argument('--filter-type', choices=FILTER_TYPES, help='필터 종류 (기본: config)')
+    parser.add_argument('--filter-order', type=int, metavar='N',
+                        help='Butterworth 차수, 1 이상 (기본: config)')
+    parser.add_argument('--filter-phase', choices=FILTER_PHASES,
+                        help='zero-phase: 앞뒤로 두 번 거름 (지연 없음), causal: 한 번만 거름 (실시간용)')
     parser.add_argument('--search-range-ms', nargs=2, type=float, metavar=('START', 'END'),
                         help='피크 탐색/교차상관에 쓸 시간 구간 [ms] (트리거 잡음 제외용)')
     parser.add_argument('--propagation', choices=PROPAGATIONS, help='전파 방식')
@@ -478,7 +491,8 @@ def add_processing_args(parser):
     parser.add_argument('--reference', metavar='SENSOR',
                         help='기준 센서 이름, 예: s3 (기본: config 의 reference)')
     parser.add_argument('--true-pos', nargs=2, type=float, metavar=('X', 'Y'),
-                        help='실제 음원 위치 [m], 오차 계산용 (기본: config 의 true_position)')
+                        help='실제 음원 위치 [m], 오차 계산용 (기본: config 의 true_position). '
+                             'config 의 목표 위치 여러 개 대신 이 한 점을 쓴다')
     parser.add_argument('--raw', action='store_true',
                         help='그래프에 신호처리 결과 대신 원본 ADC 값 표시')
     parser.add_argument('--raw-window', action='store_true',
@@ -494,6 +508,7 @@ def position_plot(cfg, trail=30, interactive=True, view_points=None):
     labels = [cfg.sensor_labels[k] for k in cfg.order]
     return PositionPlot(cfg.ordered_sensors, labels, cfg.localization.sound_speed,
                         trail=trail, interactive=interactive, true_position=cfg.true_position,
+                        targets=cfg.target_positions,
                         view_points=view_points)
 
 
@@ -521,7 +536,13 @@ def load_config(args, parser):
     except ConfigError as exc:
         parser.error(str(exc))
     window = None if args.search_range_ms is None else tuple(args.search_range_ms)
-    signal = override(cfg.signal, low_hz=args.low_hz, high_hz=args.high_hz, search_range_ms=window)
+    signal = override(cfg.signal, low_hz=args.low_hz, high_hz=args.high_hz, search_range_ms=window,
+                      filter_type=args.filter_type, filter_order=args.filter_order,
+                      filter_phase=args.filter_phase)
+    try:
+        check_filter(signal)
+    except ConfigError as exc:
+        parser.error(str(exc))
     localization = override(cfg.localization, propagation=args.propagation, solver=args.solver)
     try:
         check_solver_sensors(localization, len(cfg.sensors), cfg.path)
@@ -535,7 +556,8 @@ def load_config(args, parser):
     if args.true_pos is not None:
         if not np.isfinite(args.true_pos).all():
             parser.error('--true-pos 는 유한한 좌표여야 합니다')
-        cfg = override(cfg, true_position=np.array(args.true_pos, dtype=float))
+        cfg = replace(cfg, true_position=np.array(args.true_pos, dtype=float),
+                      target_positions=None)
     return override(cfg, signal=signal, localization=localization)
 
 
@@ -577,11 +599,12 @@ def main():
         out_dir.mkdir(parents=True, exist_ok=True)
 
     loc = cfg.localization
-    print(f'설정: {cfg.path}  ({loc.propagation}, solver={loc.solver}, '
-          f'{cfg.signal.low_hz / 1e3:g}~{cfg.signal.high_hz / 1e3:g} kHz)')
+    print(f'설정: {cfg.path}  ({loc.propagation}, solver={loc.solver}, {cfg.signal.filter_label})')
     print('센서: ' + '  '.join(f'{label} ({x:.2f}, {y:.2f}) m'
                              for label, (x, y) in zip(cfg.sensor_labels, cfg.sensors))
           + f'   기준: {cfg.sensor_names[cfg.reference]}')
+    if cfg.target_positions is not None:
+        print(f'목표 위치 {len(cfg.target_positions)}개: --plane 에 초록 별로 표시만 하고 오차는 계산하지 않음')
     port = cfg.port or find_due_port()
     # 주의: Due Native USB 를 1200 baud 로 열면 플래시가 지워진다. 1200 은 쓰지 말 것.
     # Native USB 는 baudrate 와 무관하게 전속력으로 동작한다.

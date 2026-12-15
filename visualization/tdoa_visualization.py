@@ -106,11 +106,12 @@ class PositionPlot:
     The view is fixed around the sensors so successive frames are comparable.
     view_points: extra (n, 2) points the fixed view must include, e.g. the range of
     estimates when the true position is unknown.
+    targets: (n, 2) candidate positions drawn as green stars only (no error line).
     tdoa passed to update() is the localization TDOA (already halved for round-trip).
     """
 
     def __init__(self, sensors, labels, c, trail=30, interactive=True, resolution=300,
-                 true_position=None, view_points=None):
+                 true_position=None, view_points=None, targets=None):
         import matplotlib.pyplot as plt
         self.plt = plt
         if interactive:
@@ -119,9 +120,12 @@ class PositionPlot:
         self.labels = list(labels)
         self.c = c
         self.true_position = None if true_position is None else np.asarray(true_position, float)
+        self.targets = None if targets is None else np.asarray(targets, float).reshape(-1, 2)
         points = [self.sensors]
         if self.true_position is not None:
             points.append(self.true_position.reshape(1, 2))
+        if self.targets is not None:
+            points.append(self.targets)
         if view_points is not None:
             points.append(np.asarray(view_points, dtype=float).reshape(-1, 2))
         points = np.vstack(points)
@@ -148,6 +152,9 @@ class PositionPlot:
         if self.true_position is not None:
             ax.scatter(*self.true_position, marker='*', s=180, color='green',
                        label='True position', zorder=5)
+        if self.targets is not None:
+            ax.scatter(self.targets[:, 0], self.targets[:, 1], marker='*', s=180,
+                       color='green', label=f'Targets ({len(self.targets)}, no error)', zorder=5)
         self.trail = ax.scatter(empty[:, 0], empty[:, 1], s=18, color='red', alpha=0.3,
                                 label='Previous estimates' if trail > 0 else None, zorder=5)
         self.current = ax.scatter(empty[:, 0], empty[:, 1], marker='x', s=110, linewidths=2,

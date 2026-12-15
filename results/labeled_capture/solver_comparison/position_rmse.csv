@@ -1,0 +1,5 @@
+solver,ocp,datasets,reliable_frames,solved,diverged,failed,rmse_mm
+linear_least_squares,linear_least_square,7,431,431,18,0,239.69110292867921
+gradient_descent,error_least_square,7,431,416,0,15,38.49678867849384
+newton_method,error_least_square,7,431,431,192,0,180.62357068905246
+gauss_newton,error_least_square,7,431,431,14,0,38.66038188183942

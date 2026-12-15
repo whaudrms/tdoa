@@ -1,8 +1,15 @@
 """Four-receiver offline ultrasonic TDOA processing (rx0 reference).
 
-CSV -> DC removal -> Butterworth band-pass -> Hilbert envelope ->
+CSV -> DC removal -> Butterworth filter -> Hilbert envelope ->
 reference-channel cross-correlation -> three-point parabolic interpolation.
 Positive TDOA means the target received later than rx0. Peak times are diagnostic.
+
+Filter (configs/*.yaml signal.filter_*; default 4th-order zero-phase band-pass):
+    filter_type  bandpass (low_hz..high_hz) | highpass (above low_hz)
+    filter_order Butterworth order N (a band-pass design has 2N poles)
+    filter_phase zero-phase (sosfiltfilt) | causal (sosfilt, real-time capable)
+A causal filter delays every channel by the same group delay, so TDOA is unaffected,
+but absolute envelope peak times move later.
 
 Run: python3 -m signal_process.tdoa_signal_processing --no-show
 """
@@ -17,6 +24,7 @@ if __name__ == "__main__" and not __package__:
 import numpy as np
 from scipy.signal import (
     butter,
+    sosfilt,
     sosfiltfilt,
     hilbert,
     correlate,
@@ -29,7 +37,8 @@ from scipy.signal import (
 # ============================================================
 
 # 센서 선택, 샘플링 속도, 필터 대역 등은 configs/offline.yaml 에서 바꾼다.
-from configs.loader import load_offline_config
+from configs.loader import (load_offline_config, FILTER_TYPES, FILTER_PHASES,
+                            DEFAULT_FILTER_TYPE, DEFAULT_FILTER_ORDER, DEFAULT_FILTER_PHASE)
 
 OFFLINE_CONFIG = load_offline_config()
 SAMPLE_RATE_HZ = OFFLINE_CONFIG.sample_rate_hz
@@ -41,7 +50,7 @@ TIME_COLUMN = "time_s"
 
 LOW_HZ = OFFLINE_CONFIG.signal.low_hz
 HIGH_HZ = OFFLINE_CONFIG.signal.high_hz
-FILTER_ORDER = 4
+FILTER_ORDER = DEFAULT_FILTER_ORDER
 
 SOUND_SPEED = OFFLINE_CONFIG.localization.sound_speed  # m/s
 
@@ -118,13 +127,37 @@ def calculate_sampling_rate(time_s, high_hz=HIGH_HZ):
 # PREPARE FILTER ONCE
 # ============================================================
 
-def make_bandpass_filter(fs, low_hz=LOW_HZ, high_hz=HIGH_HZ):
-    if not 0 < low_hz < high_hz < fs / 2:
-        raise ValueError('Require 0 < low_hz < high_hz < sample_rate / 2')
+def check_filter_options(filter_type, filter_order, filter_phase):
+    if filter_type not in FILTER_TYPES:
+        raise ValueError(f'filter_type must be one of {FILTER_TYPES}')
+    if filter_phase not in FILTER_PHASES:
+        raise ValueError(f'filter_phase must be one of {FILTER_PHASES}')
+    if (not isinstance(filter_order, (int, np.integer)) or isinstance(filter_order, bool)
+            or filter_order < 1):
+        raise ValueError('filter_order must be a positive integer')
+
+
+def filter_top_hz(low_hz, high_hz, filter_type=DEFAULT_FILTER_TYPE):
+    """Highest design frequency, which must stay below Nyquist."""
+    return high_hz if filter_type == 'bandpass' else low_hz
+
+
+def make_filter(fs, low_hz=LOW_HZ, high_hz=HIGH_HZ, filter_type=DEFAULT_FILTER_TYPE,
+                filter_order=FILTER_ORDER):
+    """Butterworth SOS. bandpass: low_hz..high_hz; highpass: cutoff low_hz (high_hz unused)."""
+    check_filter_options(filter_type, filter_order, DEFAULT_FILTER_PHASE)
+    if filter_type == 'bandpass':
+        if not 0 < low_hz < high_hz < fs / 2:
+            raise ValueError('Require 0 < low_hz < high_hz < sample_rate / 2')
+        band = [low_hz, high_hz]
+    else:
+        if not 0 < low_hz < fs / 2:
+            raise ValueError('Require 0 < low_hz < sample_rate / 2 for a high-pass filter')
+        band = low_hz
     return butter(
-        FILTER_ORDER,
-        [low_hz, high_hz],
-        btype="bandpass",
+        int(filter_order),
+        band,
+        btype=filter_type,
         fs=fs,
         output="sos",
     )
@@ -133,16 +166,20 @@ def make_bandpass_filter(fs, low_hz=LOW_HZ, high_hz=HIGH_HZ):
 # ============================================================
 # PROCESS ONE CHANNEL
 #
-# raw -> DC removal -> BPF -> Hilbert -> envelope
+# raw -> DC removal -> filter -> Hilbert -> envelope
 # ============================================================
 
-def process_channel(raw_signal, sos):
+def process_channel(raw_signal, sos, filter_phase=DEFAULT_FILTER_PHASE):
     raw_signal = np.asarray(raw_signal, dtype=float)
 
     centered = raw_signal - np.mean(raw_signal)
 
-    # Offline zero-phase filtering.
-    filtered = sosfiltfilt(sos, centered)
+    if filter_phase == 'zero-phase':
+        # Offline forward/backward filtering: no delay, squared magnitude response.
+        filtered = sosfiltfilt(sos, centered)
+    else:
+        # Single causal pass: real-time capable, delayed by the filter's group delay.
+        filtered = sosfilt(sos, centered)
 
     analytic = hilbert(filtered)
     envelope = np.abs(analytic)
@@ -154,13 +191,16 @@ def process_channel(raw_signal, sos):
 # PROCESS ALL CHANNELS
 # ============================================================
 
-def process_all_channels(signals, fs, low_hz=LOW_HZ, high_hz=HIGH_HZ):
+def process_all_channels(signals, fs, low_hz=LOW_HZ, high_hz=HIGH_HZ,
+                         filter_type=DEFAULT_FILTER_TYPE, filter_order=FILTER_ORDER,
+                         filter_phase=DEFAULT_FILTER_PHASE):
     if signals.ndim != 2 or signals.shape[0] < 1:
         raise ValueError(
             "Expected at least one receiver channel."
         )
+    check_filter_options(filter_type, filter_order, filter_phase)
 
-    sos = make_bandpass_filter(fs, low_hz, high_hz)
+    sos = make_filter(fs, low_hz, high_hz, filter_type, filter_order)
 
     filtered = np.zeros_like(signals, dtype=float)
     envelopes = np.zeros_like(signals, dtype=float)
@@ -169,6 +209,7 @@ def process_all_channels(signals, fs, low_hz=LOW_HZ, high_hz=HIGH_HZ):
         filtered[ch], envelopes[ch] = process_channel(
             signals[ch],
             sos,
+            filter_phase,
         )
 
     return filtered, envelopes
@@ -298,11 +339,13 @@ def estimate_all_tdoas(envelopes, fs):
 # ============================================================
 
 def process_signals(time_s, raw, low_hz=30_000, high_hz=50_000,
-                    search_range_ms=None):
+                    search_range_ms=None, *, filter_type=DEFAULT_FILTER_TYPE,
+                    filter_order=FILTER_ORDER, filter_phase=DEFAULT_FILTER_PHASE):
     """Return filtered signals, Hilbert envelopes, and peak sample indices.
 
     raw has shape (channels, samples). Peaks are envelope maxima, not onsets.
-    Forward/backward filtering uses future samples and is for offline analysis.
+    zero-phase filtering uses future samples and is for offline analysis;
+    causal filtering shifts the peaks by the filter's group delay.
     """
     time_s = np.asarray(time_s, dtype=float)
     raw = np.asarray(raw, dtype=float)
@@ -312,8 +355,10 @@ def process_signals(time_s, raw, low_hz=30_000, high_hz=50_000,
         raise ValueError('raw must have shape (channels, samples)')
     if not np.isfinite(time_s).all() or not np.isfinite(raw).all():
         raise ValueError('Time and signals must be finite')
-    fs = calculate_sampling_rate(time_s, high_hz)
-    filtered, envelope = process_all_channels(raw, fs, low_hz, high_hz)
+    check_filter_options(filter_type, filter_order, filter_phase)
+    fs = calculate_sampling_rate(time_s, filter_top_hz(low_hz, high_hz, filter_type))
+    filtered, envelope = process_all_channels(raw, fs, low_hz, high_hz,
+                                              filter_type, filter_order, filter_phase)
     mask = np.ones(len(time_s), dtype=bool)
     if search_range_ms is not None:
         limits = np.asarray(search_range_ms, dtype=float)
@@ -328,15 +373,18 @@ def process_signals(time_s, raw, low_hz=30_000, high_hz=50_000,
 
 
 def process_measurement(time_s, raw, low_hz=30_000, high_hz=50_000,
-                        search_range_ms=None, reference=0):
+                        search_range_ms=None, reference=0, *, filter_type=DEFAULT_FILTER_TYPE,
+                        filter_order=FILTER_ORDER, filter_phase=DEFAULT_FILTER_PHASE):
     """Return legacy peak diagnostics plus correlation TDOA in channel order.
 
     Filtering uses the full record; correlation uses the selected common interval.
     Peak times are diagnostic only and are never used for localization.
+    Filter options are described in the module docstring.
     """
     time_s = np.asarray(time_s, dtype=float)
     filtered, envelope, peaks = process_signals(
-        time_s, raw, low_hz, high_hz, search_range_ms)
+        time_s, raw, low_hz, high_hz, search_range_ms, filter_type=filter_type,
+        filter_order=filter_order, filter_phase=filter_phase)
     mask = np.ones(len(time_s), dtype=bool)
     if search_range_ms is not None:
         mask = ((time_s * 1000 >= search_range_ms[0]) &
@@ -346,7 +394,7 @@ def process_measurement(time_s, raw, low_hz=30_000, high_hz=50_000,
     if not 0 <= reference < len(envelope):
         raise ValueError('Invalid reference channel')
     order = [reference] + [i for i in range(len(envelope)) if i != reference]
-    fs = calculate_sampling_rate(time_s, high_hz)
+    fs = calculate_sampling_rate(time_s, filter_top_hz(low_hz, high_hz, filter_type))
     tdoa, lag_samples, correlation_data = estimate_all_tdoas(envelope[order][:, mask], fs)
     return dict(filtered=filtered, envelope=envelope, peaks=peaks,
                 peak_times=time_s[peaks], tdoa=tdoa, lag_samples=lag_samples,
@@ -386,7 +434,7 @@ def show_signal_plots(time_s, signals, filtered, envelopes,
         )
     plt.xlabel("Time [ms]")
     plt.ylabel("Amplitude")
-    plt.title(f"{low_hz / 1000:g}-{high_hz / 1000:g} kHz Band-pass Signals")
+    plt.title("Filtered Signals")
     plt.legend()
     plt.grid(True)
 
@@ -446,7 +494,7 @@ def plot_processed(time_s, raw, filtered, envelope, peaks, labels,
         peak = peaks[i]
         ax.plot(time_ms, raw[i] - np.mean(raw[i]), color='gray', alpha=0.35,
                 linewidth=0.6, label='Raw (DC removed)')
-        ax.plot(time_ms, filtered[i], color='tab:blue', linewidth=0.8, label='Bandpass')
+        ax.plot(time_ms, filtered[i], color='tab:blue', linewidth=0.8, label='Filtered')
         ax.plot(time_ms, envelope[i], color='tab:orange', linewidth=1.4, label='Envelope')
         ax.scatter(time_ms[peak], envelope[i, peak], color='red', zorder=5)
         ax.axvline(time_ms[peak], color='red', linestyle='--', linewidth=1,
@@ -544,10 +592,10 @@ def plot_rx1(raw, time_s=None, result=None, output=None, show=True,
     if result is not None:
         filtered, envelope, peaks = result
         ax = fig.add_subplot(rx1_layout[1], sharex=ax)
-        ax.plot(x, filtered[0], linewidth=0.8, label='Bandpass')
+        ax.plot(x, filtered[0], linewidth=0.8, label='Filtered')
         ax.plot(x, envelope[0], linewidth=1.2, label='Envelope')
         ax.scatter(x[peaks[0]], envelope[0, peaks[0]], color='red', zorder=5)
-        ax.set_title('RX1: bandpass and Hilbert envelope (DC removed)')
+        ax.set_title('RX1: filtered signal and Hilbert envelope (DC removed)')
         ax.set_ylabel('Amplitude [a.u.]')
     ax.set_xlabel('Sample index' if time_s is None else 'Time since recording start [ms]')
     ax.grid(alpha=0.25)
@@ -624,7 +672,8 @@ def main():
         if time_s is None and args.search_range_ms is not None:
             raise ValueError('--search-range-ms requires time_s or --sample-rate')
         result = process_measurement(
-            time_s, raw, args.low_hz, args.high_hz, args.search_range_ms)
+            time_s, raw, args.low_hz, args.high_hz, args.search_range_ms,
+            **OFFLINE_CONFIG.signal.filter_options)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(f'{len(raw)} receivers, {raw.shape[1]} samples/channel')

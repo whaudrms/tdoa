@@ -18,6 +18,13 @@ RECEIVER_CONFIG = CONFIG_DIR / 'receiver.yaml'
 
 PROPAGATIONS = ('one-way', 'round-trip')
 
+# 신호처리 필터. bandpass 는 low_hz~high_hz, highpass 는 low_hz 이상을 통과시킨다.
+# zero-phase: 앞뒤로 두 번 거르는 sosfiltfilt (지연 0, 오프라인 전용, 감쇠 기울기 2배).
+# causal: 한 번만 거르는 sosfilt (실시간 가능, 군지연이 생기지만 모든 채널에 같아 TDOA 에서 상쇄).
+FILTER_TYPES = ('bandpass', 'highpass')
+FILTER_PHASES = ('zero-phase', 'causal')
+DEFAULT_FILTER_TYPE, DEFAULT_FILTER_ORDER, DEFAULT_FILTER_PHASE = 'bandpass', 4, 'zero-phase'
+
 # SAM3X ADC 채널 번호 -> Arduino Due 보드 핀 (핀 번호와 채널 번호가 반대: A7 = CH0 ... A0 = CH7)
 ADC_PINS = {0: 'A7', 1: 'A6', 2: 'A5', 3: 'A4', 4: 'A3', 5: 'A2', 6: 'A1', 7: 'A0',
             10: 'A8', 11: 'A9', 12: 'A10', 13: 'A11', 14: 'D52', 15: '온도센서'}
@@ -41,6 +48,22 @@ class SignalConfig:
     high_hz: float
     search_range_ms: tuple = None
     min_snr: float = None
+    filter_type: str = DEFAULT_FILTER_TYPE
+    filter_order: int = DEFAULT_FILTER_ORDER
+    filter_phase: str = DEFAULT_FILTER_PHASE
+
+    @property
+    def filter_options(self):
+        """process_measurement / analyze_frame 에 넘길 필터 인자."""
+        return dict(filter_type=self.filter_type, filter_order=self.filter_order,
+                    filter_phase=self.filter_phase)
+
+    @property
+    def filter_label(self):
+        """출력용 요약, 예: 'bandpass 30~50 kHz, 4차 zero-phase'."""
+        band = (f'{self.low_hz / 1e3:g}~{self.high_hz / 1e3:g} kHz'
+                if self.filter_type == 'bandpass' else f'{self.low_hz / 1e3:g} kHz 이상')
+        return f'{self.filter_type} {band}, {self.filter_order}차 {self.filter_phase}'
 
 
 @dataclass(frozen=True)
@@ -95,6 +118,9 @@ class ReceiverConfig:
     true_position: np.ndarray = None  # (2,) [m], 오차 평가용
     sensor_pins: tuple = DUE_CHANNEL_PINS  # s1.. 이 연결된 Due 핀
     reference: int = 0  # 기준 센서의 채널 번호 (s1 = 0)
+    # (n, 2) [m]. yaml true_position 에 위치를 여러 개 적으면 여기로 온다.
+    # --plane 에 초록 별로 표시만 하고 오차는 계산하지 않는다 (이때 true_position 은 None).
+    target_positions: np.ndarray = None
 
     @property
     def adc_channels(self):
@@ -197,14 +223,16 @@ def load_receiver_config(path=RECEIVER_CONFIG):
     coordinates = np.array(coordinates)
     localization = _localization(data, path)
     check_solver_sensors(localization, len(names), path)
+    true_position, targets = _receiver_true_position(data, path)
 
     return ReceiverConfig(
         path, None if port is None else str(port),
         _positive(_get(serial, 'timeout_s', path, 'serial'), 'serial.timeout_s', path),
         frames, save, _path(_get(capture, 'out_root', path, 'capture')),
         names, coordinates, _signal(data, path, with_snr=True), localization,
-        _true_position(data, path), tuple(pins),
-        sensor_index(names, data.get('reference', names[0]), path))
+        true_position, tuple(pins),
+        sensor_index(names, data.get('reference', names[0]), path),
+        target_positions=targets)
 
 
 def check_solver_sensors(localization, sensor_count, path):
@@ -295,6 +323,22 @@ def _true_position(data, path):
     return None if value is None else np.array(_xy(value, 'true_position', path))
 
 
+def _receiver_true_position(data, path):
+    """receiver.yaml true_position -> (true_position, target_positions).
+
+    [x, y] 또는 [[x, y]]: 실제 위치 하나 -> 오차 계산 + 초록 별.
+    [[x1, y1], [x2, y2], ...]: 목표 여러 개 -> 초록 별 표시만, 오차 계산 안 함.
+    """
+    value = data.get('true_position')
+    if value is None:
+        return None, None
+    if isinstance(value, list) and value and isinstance(value[0], list):
+        points = np.array([_xy(point, f'true_position[{i}]', path)
+                           for i, point in enumerate(value)])
+        return (points[0], None) if len(points) == 1 else (None, points)
+    return np.array(_xy(value, 'true_position', path)), None
+
+
 def position_error(position, true_position):
     """추정 위치와 실제 위치의 거리 [m]. 둘 중 하나라도 없으면 None."""
     if position is None or true_position is None:
@@ -311,8 +355,6 @@ def _signal(data, path, with_snr):
     section = _section(data, 'signal', path)
     low = _positive(_get(section, 'low_hz', path, 'signal'), 'signal.low_hz', path)
     high = _positive(_get(section, 'high_hz', path, 'signal'), 'signal.high_hz', path)
-    if low >= high:
-        raise ConfigError(f'{path}: signal.low_hz < signal.high_hz 여야 합니다')
     window = section.get('search_range_ms')
     if window is not None:
         window = _xy(window, 'signal.search_range_ms', path)
@@ -321,7 +363,28 @@ def _signal(data, path, with_snr):
     min_snr = None
     if with_snr:
         min_snr = _positive(_get(section, 'min_snr', path, 'signal'), 'signal.min_snr', path)
-    return SignalConfig(low, high, window, min_snr)
+    # 필터 키는 생략 가능 (생략하면 기존 동작: bandpass 4차 zero-phase)
+    signal = SignalConfig(low, high, window, min_snr,
+                          section.get('filter_type', DEFAULT_FILTER_TYPE),
+                          section.get('filter_order', DEFAULT_FILTER_ORDER),
+                          section.get('filter_phase', DEFAULT_FILTER_PHASE))
+    check_filter(signal, path)
+    return signal
+
+
+def check_filter(signal, path='명령행'):
+    """필터 종류/차수/방식과 차단 주파수를 검사한다. 명령행으로 덮어쓴 값에도 쓴다."""
+    if signal.filter_type not in FILTER_TYPES:
+        raise ConfigError(f'{path}: signal.filter_type={signal.filter_type!r}, 가능한 값: {FILTER_TYPES}')
+    if signal.filter_phase not in FILTER_PHASES:
+        raise ConfigError(f'{path}: signal.filter_phase={signal.filter_phase!r}, '
+                          f'가능한 값: {FILTER_PHASES}')
+    order = signal.filter_order
+    if not isinstance(order, int) or isinstance(order, bool) or order < 1:
+        raise ConfigError(f'{path}: signal.filter_order 는 1 이상의 정수여야 합니다 (현재 {order!r})')
+    # highpass 는 low_hz 만 쓰므로 high_hz 와의 대소는 따지지 않는다.
+    if signal.filter_type == 'bandpass' and signal.low_hz >= signal.high_hz:
+        raise ConfigError(f'{path}: bandpass 는 signal.low_hz < signal.high_hz 여야 합니다')
 
 
 def _localization(data, path):
