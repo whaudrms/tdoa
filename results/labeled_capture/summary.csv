@@ -81,3 +81,4 @@ folder,solver,tag,ocp,true_x_m,true_y_m,frames,reliable,localized,diverged,media
 20261215_144002_five_target,newton_method,NM,error_least_square,,,327,327,327,121,0.071644,-0.073209,1.22,,,,,20261215_144002_five_target/20261215_144002_five_target_NM.gif
 20261215_144002_five_target,gauss_newton,GN,error_least_square,,,327,327,327,2,0.148216,0.202048,4.13,,,,,20261215_144002_five_target/20261215_144002_five_target_GN.gif
 20261215_144002_five_target,levenberg_marquardt,LM,error_least_square,,,327,327,325,0,0.148147,0.201751,4.13,,,,,20261215_144002_five_target/20261215_144002_five_target_LM.gif
+20261215_144002_five_target,sqp,SQP,constrained_least_square,,,327,327,326,0,0.148161,0.195932,3.93,,,,,20261215_144002_five_target/20261215_144002_five_target_SQP.gif
